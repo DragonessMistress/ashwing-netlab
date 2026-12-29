@@ -1,0 +1,70 @@
+﻿<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>Ashwing network test</title>
+<style>
+html,body{margin:0;height:100%;background:#1b1830;color:#fff4dc;font:16px/1.35 system-ui,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#top{position:fixed;left:env(safe-area-inset-left);right:env(safe-area-inset-right);top:env(safe-area-inset-top);display:flex;gap:8px;padding:10px;align-items:flex-start;flex-wrap:wrap}
+button,input{font:inherit;min-height:44px;border-radius:8px;border:1px solid #fff4dc55;background:#1b1830d9;color:inherit;padding:0 14px}
+input{width:6.5em;text-transform:uppercase;-webkit-user-select:text;user-select:text}
+#info{background:#1b1830d9;padding:8px 12px;border-radius:8px;white-space:pre-line;font-variant-numeric:tabular-nums;max-width:60vw}
+.pad{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom))}
+#stick{left:calc(16px + env(safe-area-inset-left));width:140px;height:140px;border-radius:50%;border:2px solid #fff4dc66;background:#1b183066}
+#nub{position:absolute;left:45px;top:45px;width:50px;height:50px;border-radius:50%;background:#ffb44c}
+#acts{right:calc(16px + env(safe-area-inset-right));display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#acts button{width:84px;height:64px}
+</style></head><body>
+<canvas id="unity-canvas" tabindex="-1"></canvas>
+<div id="top">
+ <button id="create">Create room</button><input id="code" maxlength="7" placeholder="Code" aria-label="Room code" autocomplete="off" autocapitalize="characters"><button id="join">Join</button><button id="leave" hidden>Leave</button><button id="bot" aria-pressed="false">Autopilot off</button>
+ <div id="info" role="status">Loading</div>
+</div>
+<div id="stick" class="pad" aria-label="Move"><div id="nub"></div></div>
+<div id="acts" class="pad"><button data-act="claw">Claw</button><button data-act="heavy">Heavy</button><button data-act="evade">Evade</button><button data-act="wing">Fly</button></div>
+<script>
+const $=id=>document.getElementById(id),query=new URLSearchParams(location.search);
+window.labServer=query.get('server')||'wss://ashwing-rooms.ashwing-rooms.workers.dev';
+let unity,auto=false;
+const send=text=>unity&&unity.SendMessage('NetLab','Command',text);
+window.lab={state:null,log:[],send,ready:false};
+const reasons={RoomMissing:'No room has that code.',RoomFull:'That room already has four players.',VersionMismatch:'That room uses a different version. Reload the page.',NoServer:'The room server did not answer.',ConnectionLost:'The connection was lost.',Refused:'The server refused the connection.'};
+let painted=0;
+window.labReport=text=>{
+  const s=lab.state=JSON.parse(text),now=performance.now();
+  lab.log.push({t:s.time,x:s.x,y:s.y,z:s.z,beat:s.beat,serial:s.serial,others:s.others});
+  if(lab.log.length>900)lab.log.shift();
+  if(now-painted<200)return;painted=now;
+  const online=s.phase!=='Solo';
+  $('create').hidden=$('join').hidden=$('code').hidden=online;$('leave').hidden=!online;
+  $('info').textContent=s.phase==='Solo'?(reasons[s.end]||'Solo')+'\nHealth '+s.life:
+    s.phase!=='Joined'?s.phase:
+    'Room '+s.code+'   '+(s.others.length+1)+' of 4   '+(s.isHost?'You are the host':'Guest')+
+    '\nHealth '+s.life+'   Wave '+s.wave+'   Ping '+Math.round(s.rtt)+' ms   '+s.fps+' fps'+
+    '\nHits '+s.confirmed+' of '+s.claims;
+};
+$('create').onclick=()=>send('create');
+$('join').onclick=()=>{$('code').blur();if($('code').value.trim())send('join|'+$('code').value)};
+$('leave').onclick=()=>send('leave');
+$('bot').onclick=()=>{auto=!auto;send('bot|'+(auto?1:0));$('bot').textContent='Autopilot '+(auto?'on':'off');$('bot').setAttribute('aria-pressed',auto)};
+for(const b of document.querySelectorAll('[data-act]'))b.onpointerdown=e=>{e.preventDefault();send('press|'+b.dataset.act)};
+const stick=$('stick');let held=null;
+function steer(e){const r=stick.getBoundingClientRect();let x=(e.clientX-r.left-70)/60,y=(e.clientY-r.top-70)/60;const n=Math.hypot(x,y);if(n>1){x/=n;y/=n}$('nub').style.transform=`translate(${x*45}px,${y*45}px)`;send('move|'+x.toFixed(3)+'|'+(-y).toFixed(3))}
+stick.onpointerdown=e=>{held=e.pointerId;stick.setPointerCapture(held);steer(e)};
+stick.onpointermove=e=>{if(e.pointerId===held)steer(e)};
+stick.onpointerup=stick.onpointercancel=()=>{held=null;$('nub').style.transform='';send('move|0|0')};
+const keys=new Set();
+function walk(){const k=c=>keys.has(c)?1:0;send('move|'+(k('KeyD')+k('ArrowRight')-k('KeyA')-k('ArrowLeft'))+'|'+(k('KeyW')+k('ArrowUp')-k('KeyS')-k('ArrowDown')))}
+addEventListener('keydown',e=>{if(e.target===$('code')){if(e.key==='Enter')$('join').click();return}if(e.repeat)return;keys.add(e.code);const act={KeyJ:'claw',KeyE:'heavy',ShiftLeft:'evade',Space:'wing'}[e.code];if(act){e.preventDefault();send('press|'+act)}walk()});
+addEventListener('keyup',e=>{keys.delete(e.code);if(e.target!==$('code'))walk()});
+const loader=document.createElement('script');loader.src='Build/NetLab.loader.js';
+loader.onload=()=>createUnityInstance($('unity-canvas'),{dataUrl:'Build/NetLab.data.unityweb',frameworkUrl:'Build/NetLab.framework.js.unityweb',codeUrl:'Build/NetLab.wasm.unityweb',companyName:'Orra',productName:'Ashwing network test',productVersion:'1',devicePixelRatio:Math.min(devicePixelRatio||1,1.5)},
+  p=>{$('info').textContent='Loading '+Math.round(p*100)+'%'}).then(u=>{unity=u;lab.ready=true;
+    if(query.get('rough'))send('rough|'+query.get('rough').split(',').join('|'));
+    if(query.get('bot'))$('bot').click();
+    if(query.get('room'))send('join|'+query.get('room'));
+  }).catch(e=>{$('info').textContent='Could not start: '+e});
+document.body.appendChild(loader);
+</script></body></html>
